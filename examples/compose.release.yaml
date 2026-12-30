@@ -1,6 +1,6 @@
 services:
   snmpsim:
-    image: ghcr.io/tffinder/snmp-model-simulator:v0.1.0
+    image: ghcr.io/tffinder/snmp-model-simulator:v0.1.1
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080/tcp"

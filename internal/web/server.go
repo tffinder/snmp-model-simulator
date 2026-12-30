@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -42,11 +43,19 @@ func Handler(m *agent.Manager, version, token string) http.Handler {
 	mux.HandleFunc("GET /api/profiles", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, model.Profiles()) })
 	mux.HandleFunc("GET /api/scenarios", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, config.Scenarios) })
 	mux.HandleFunc("GET /api/devices", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, m.Status()) })
-	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, m.Config()) })
+	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
+		cfg, tag := m.ConfigWithETag()
+		w.Header().Set("ETag", tag)
+		reply(w, 200, cfg)
+	})
 	mux.HandleFunc("PUT /api/config", func(w http.ResponseWriter, r *http.Request) {
-		c, err := config.Decode(http.MaxBytesReader(w, r.Body, 16<<20))
+		c, err := config.Decode(http.MaxBytesReader(w, r.Body, config.MaxBytes))
 		if err == nil {
-			err = m.Apply(c)
+			err = m.ApplyIfMatch(c, r.Header.Get("If-Match"))
+			if errors.Is(err, agent.ErrConfigChanged) {
+				reply(w, http.StatusPreconditionFailed, map[string]string{"error": err.Error()})
+				return
+			}
 		}
 		if err != nil {
 			failure(w, err)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/gosnmp/gosnmp"
 	"github.com/tffinder/snmp-model-simulator/internal/config"
+	"github.com/tffinder/snmp-model-simulator/internal/model"
 )
 
 var testMIB = []gosnmp.SnmpPDU{
@@ -413,6 +414,117 @@ func TestInvalidApplyAndEmptyScenarioPreserveDevice(t *testing.T) {
 			packet, err := client.Get([]string{".1.3.6.1.2.1.1.1.0"})
 			if err != nil || packet.Error != gosnmp.NoError || len(packet.Variables) != 1 || packet.Variables[0].Type != gosnmp.OctetString {
 				t.Fatalf("original UDP device stopped serving after invalid mutation: packet=%#v error=%v", packet, err)
+			}
+		})
+	}
+}
+
+func TestSampleSurvivesOtherDeviceStateAndReload(t *testing.T) {
+	a, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	c, _ := config.Generate(2, 1161, "127.0.0.1")
+	port := a.LocalAddr().(*net.UDPAddr).Port
+	c.Devices[0].Listen = a.LocalAddr().String()
+	c.Devices[1].Listen = b.LocalAddr().String()
+	a.Close()
+	b.Close()
+	dir := t.TempDir()
+	c.Devices[0].WalkFile = "sample.walk"
+	write := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "sample.walk"), []byte(".1.3.6.1.2.1.1.6.0 = STRING: "+value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("first")
+	m, err := New(c, filepath.Join(dir, "lab.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	client := newUDPClient(t, port, gosnmp.Version2c, "public")
+	get := func(location string) uint64 {
+		t.Helper()
+		p, err := client.Get([]string{".1.3.6.1.2.1.1.6.0", ".1.3.6.1.2.1.31.1.1.1.6.1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(p.Variables[0].Value.([]byte)) != location {
+			t.Fatal("stale sample")
+		}
+		return p.Variables[1].Value.(uint64)
+	}
+	before := get("first")
+	if err = m.SetEnabled(c.Devices[1].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Apply(m.Config()); err != nil {
+		t.Fatal(err)
+	}
+	if m.Status()[0].Requests != 1 || get("first") < before {
+		t.Fatal("unchanged sample lost counters")
+	}
+	write("changed")
+	if err = m.Apply(m.Config()); err != nil {
+		t.Fatal(err)
+	}
+	get("changed")
+}
+
+func TestBulkFitsWireBudgetAndResumes(t *testing.T) {
+	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.LocalAddr().(*net.UDPAddr).Port
+	listener.Close()
+	c, _ := config.Generate(1, port, "127.0.0.1")
+	for i := 1; i <= 20; i++ {
+		c.Devices[0].Overrides = append(c.Devices[0].Overrides, config.OIDValue{OID: testOID(i), Type: "string", Value: strings.Repeat("x", 3020)})
+	}
+	m, err := New(c, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	client := newUDPClient(t, port, gosnmp.Version2c, "public")
+	for _, tc := range []struct{ after, n int }{{0, 19}, {19, 2}} {
+		p, err := client.GetBulk([]string{testOID(tc.after)}, 0, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Error != gosnmp.NoError || len(p.Variables) != tc.n || p.Variables[0].Name != testOID(tc.after+1) {
+			t.Fatalf("after=%d error=%v count=%d", tc.after, p.Error, len(p.Variables))
+		}
+	}
+}
+
+func BenchmarkSingleOID(b *testing.B) {
+	for _, interfaces := range []int{4, 128} {
+		b.Run(strconv.Itoa(interfaces), func(b *testing.B) {
+			c, _ := config.Generate(1, 1161, "127.0.0.1")
+			c.Devices[0].Interfaces = interfaces
+			m, err := model.New(c.Devices[0], time.Now())
+			if err != nil {
+				b.Fatal(err)
+			}
+			req := request(gosnmp.Version2c, gosnmp.GetRequest, ".1.3.6.1.2.1.1.5.0")
+			m.View(time.Now())
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				p := respondView(req, m.View(time.Now()))
+				if len(p.Variables) != 1 || p.Variables[0].Type != gosnmp.OctetString {
+					b.Fatal("missing sysName")
+				}
 			}
 		})
 	}

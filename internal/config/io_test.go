@@ -132,3 +132,52 @@ func TestSaveOverwriteAndCounter64Precision(t *testing.T) {
 		t.Fatalf("temporary file leaked: entries=%v err=%v", entries, err)
 	}
 }
+
+func TestExplicitFleetAndDeviceDefaults(t *testing.T) {
+	for _, body := range []string{`{}`, `{"devices":null}`, `{"http":"127.0.0.1:8080"}`} {
+		if _, err := config.Decode(strings.NewReader(body)); err == nil {
+			t.Fatalf("accepted %s", body)
+		}
+	}
+	if c, err := config.Decode(strings.NewReader(`{"devices":[]}`)); err != nil || c.Devices == nil {
+		t.Fatalf("explicit empty fleet: %#v %v", c, err)
+	}
+	c, err := config.Decode(strings.NewReader(`{"devices":[{"id":"a","profile":"linux","listen":"127.0.0.1:1161","cpu_percent":0},{"id":"b","profile":"linux","listen":"127.0.0.1:1162"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Clone().Devices[0].CPUPercent != 0 || c.Devices[1].CPUPercent != 25 {
+		t.Fatal("zero and omitted cpu must be distinct")
+	}
+	for _, host := range []string{"127.0.0.2", "0.0.0.0", "[::1]"} {
+		c.Devices[1].Listen = host + ":01161"
+		c.Devices[1].Disabled = true
+		if err := c.Normalize(); err == nil || !strings.Contains(err.Error(), "1161") {
+			t.Fatalf("accepted duplicate port for %s: %v", host, err)
+		}
+	}
+}
+
+func TestSaveSizeLimitKeepsLoadableFile(t *testing.T) {
+	c, _ := config.Generate(1, 1161, "127.0.0.1")
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Devices[0].Location += strings.Repeat("x", config.MaxBytes-len(b))
+	path := filepath.Join(t.TempDir(), "lab.json")
+	if err := config.Save(path, c); err != nil {
+		t.Fatal(err)
+	}
+	c.Devices[0].Name += "x"
+	if err := config.Save(path, c); err == nil {
+		t.Fatal("oversize save replaced old configuration")
+	}
+	saved, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Devices[0].Name == c.Devices[0].Name || saved.Devices[0].Location != c.Devices[0].Location {
+		t.Fatal("saved file was not preserved")
+	}
+}

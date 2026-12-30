@@ -48,7 +48,7 @@
 | `id` | 设备唯一标识，管理 API 使用此值 |
 | `name` | 主机名及管理页面显示名称 |
 | `profile` | `generic-switch` / `generic-router` / `cisco-switch` / `huawei-switch` / `h3c-switch` / `linux` / `windows` |
-| `listen` | 本机 IP 和 UDP 端口，例如 `0.0.0.0:1161`；不同设备不能争用同一监听地址 |
+| `listen` | 本机 IP 和 UDP 端口，例如 `0.0.0.0:1161`；同一实例的 UDP 端口号必须唯一，不同 IP 或停用设备也不例外 |
 | `community` | SNMP v1/v2c community |
 | `interfaces` | 模拟接口数，最多 128 |
 | `speed_mbps` | 每个接口的链路速率，单位 Mbit/s，最多 1,000,000 |
@@ -56,7 +56,7 @@
 | `traffic.utilization` | 基础使用率，0～1；每个接口略有差异 |
 | `traffic.variation` | 周期变化幅度，0～1 |
 | `traffic.seed` | 流量模型种子 |
-| `cpu_percent` | CPU 基准使用率，0～100 |
+| `cpu_percent` | CPU 基准使用率，0～100；省略时为 25，显式 0 表示空闲 |
 | `memory_mb` | 物理内存容量，最多 1,048,576 MiB |
 | `disk_gb` | 磁盘容量，最多 1,048,576 GiB |
 | `latency_ms` | 响应延迟基准，毫秒 |
@@ -68,6 +68,10 @@
 | `overrides` | 自定义 OID 值数组，相同 OID 覆盖内置模型 |
 
 `ifSpeed` 的单位为 bit/s，超过 Counter32/Gauge32 表示范围时饱和；高速接口的链路速率从 `ifHighSpeed` 读取，单位 Mbit/s。累计流量使用 `ifInOctets` / `ifOutOctets` 及 `ifHCInOctets` / `ifHCOutOctets`，分别按 32 / 64 位计数器编码。管理 API 中 `in_bps` / `out_bps` 为设备所有接口合计 bit/s。
+
+Cisco 模型按最大 2 GiB 的内存池提供 32 位字节数。将 `.1.3.6.1.4.1.9.9.48.1.1.1.5`（已用）及 `.1.3.6.1.4.1.9.9.48.1.1.1.6`（空闲）下各行分别求和，按 `已用 / (已用 + 空闲)` 计算整机占用率。默认 8 GiB 共 4 池，`memory-pressure` 时约 97%。
+
+同一实例的自动生成 MAC 根据设备 ID 分配，和流量种子无关；若 ID 映射发生冲突，校验会提示改用其他 ID。显式覆盖 MAC OID 时由配置者保证唯一性。
 
 ## 场景
 
@@ -118,9 +122,13 @@
 1.3.6.1.2.1.2.2.1.6.1|4x|020000000001
 ```
 
-符号 OID 需要先由 Net-SNMP 转为数字 OID，导出时使用 `-On`。类型缺失、重复 OID、非法数值会报错；`No Such Object` / `No Such Instance` / 结束标记会跳过。导入器不根据采样猜测缺失 OID。
+符号 OID 需要先由 Net-SNMP 转为数字 OID，导出时使用 `-On`。无类型的空串 `OID = ""` 可直接导入；其他类型缺失、重复 OID、非法数值会报错；`No Such Object` / `No Such Instance` / 结束标记会跳过。导入器不根据采样猜测缺失 OID。
 
 ## 管理 API
+
+完整配置要求显式提供 `devices` 数组。缺失或为 `null` 时拒绝写入；`[]` 表示主动清空。API 输入和保存的配置文件最大为 16 MiB，缩进超限时自动紧凑保存，仍超限则保留旧文件。`walk-import` 和管理 API 将 Counter64 输出为十进制字符串，读取也兼容原数字。
+
+`GET /api/config` 返回 `ETag`。更新时建议原样传回 `If-Match`，包括双引号。若期间发生启停、切换场景或保存配置，服务器返回 HTTP 412，不应用旧草稿；重新读取并合并修改。未带该头的旧客户端仍按全量覆盖处理。
 
 请求和响应采用 JSON。若配置 `SNMPSIM_API_TOKEN`，管理接口需要 `Authorization: Bearer TOKEN`；健康检查保持可用，便于部署探测。设备配置包含 community，导出文件应按测试配置管理。
 

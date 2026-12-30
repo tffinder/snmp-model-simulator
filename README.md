@@ -75,20 +75,20 @@ docker run -d --name snmpsim \
   ghcr.io/tffinder/snmp-model-simulator:latest
 ```
 
-需要所有设备都使用 UDP 161 时，可为设备配置不同的本地 IP，并提前在宿主机建立这些地址。地址和路由由操作系统、容器网络或测试网络管理，本程序只监听已有地址。Docker 的常规端口映射适合同一地址的多个端口；Linux 大规模独立 IP 测试可使用已规划的 host / macvlan 网络，见[部署文档](docs/DEPLOYMENT.md)。
+**每台设备独占一个 UDP 端口号。** 同一实例中即使绑定不同 IP 或停用设备，也不能复用该端口。旧配置若在多个 IP 上复用 161，升级前请改为不同端口，或在宿主机上单独映射，见[部署文档](docs/DEPLOYMENT.md)。
 
 ### Docker 离线导入
 
-Release 另提供 `snmpsim_v0.1.0_docker_linux_amd64.tar.gz` 和 `snmpsim_v0.1.0_docker_linux_arm64.tar.gz`，可在无法连接 GHCR 的 Linux 环境中使用。选择与主机架构相符的镜像包，核对 `DOCKER_SHA256SUMS` 后导入：
+Release 另提供 `snmpsim_v0.1.1_docker_linux_amd64.tar.gz` 和 `snmpsim_v0.1.1_docker_linux_arm64.tar.gz`，可在无法连接 GHCR 的 Linux 环境中使用。选择与主机架构相符的镜像包，核对 `DOCKER_SHA256SUMS` 后导入：
 
 ```sh
-docker load -i snmpsim_v0.1.0_docker_linux_amd64.tar.gz
+docker load -i snmpsim_v0.1.1_docker_linux_amd64.tar.gz
 docker run -d --name snmpsim \
   -p 127.0.0.1:8080:8080/tcp -p 1161-1167:1161-1167/udp \
-  -v snmpsim-data:/data snmpsim:v0.1.0-linux-amd64
+  -v snmpsim-data:/data snmpsim:v0.1.1-linux-amd64
 ```
 
-arm64 包导入后的标签为 `snmpsim:v0.1.0-linux-arm64`。离线镜像包使用 `docker save` 格式，二进制 tar.gz 归档不能用于 `docker load`。
+arm64 包导入后的标签为 `snmpsim:v0.1.1-linux-arm64`。离线镜像包使用 `docker save` 格式，二进制 tar.gz 归档不能用于 `docker load`。
 
 ## 批量生成实验室
 
@@ -153,14 +153,14 @@ go build -trimpath -o snmpsim.exe ./cmd/snmpsim
 批量生成六个平台的二进制归档及 `SHA256SUMS`：
 
 ```sh
-bash scripts/build.sh v0.1.0
+bash scripts/build.sh v0.1.1
 ```
 
 ```powershell
-pwsh -File scripts/build.ps1 -Version v0.1.0
+pwsh -File scripts/build.ps1 -Version v0.1.1
 ```
 
-结果位于 `dist`。Linux 构建脚本需要 `zip`、`tar` 和 `sha256sum`；PowerShell 脚本需要 PowerShell 7 和 `tar`。发布标签 `v*` 后，GitHub Actions 运行验证、发布六个平台的归档和校验和，并构建推送两种架构的容器。构建过程及 GHCR 首次公开设置见[部署文档](docs/DEPLOYMENT.md)。
+结果位于 `dist`。Linux 构建脚本需要 `zip`、`tar` 和 `sha256sum`；PowerShell 脚本需要 PowerShell 7 和 `tar`。发布标签 `v*` 后，GitHub Actions 在构建、批量采集、容器与离线包验证通过后，发布六个平台的归档、文档、校验和及双架构镜像。构建过程及 GHCR 首次公开设置见[部署文档](docs/DEPLOYMENT.md)。
 
 ## 许可
 

@@ -331,3 +331,41 @@ func TestMetricsAndUnknownAPIRoute(t *testing.T) {
 		t.Error("unknown API endpoint must have a JSON error")
 	}
 }
+
+func TestEditorConflictsAndCounter64(t *testing.T) {
+	m := newManager(t)
+	h := web.Handler(m, "test", "")
+	cfg := m.Config()
+	cfg.Devices[0].Overrides = []config.OIDValue{{OID: ".1.3.6.1.4.1.99999.1.0", Type: "counter64", Value: uint64(9007199254740993)}}
+	if err := m.Apply(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{}`, `{"devices":null}`} {
+		expectStatus(t, request(t, h, "PUT", "/api/config", body, nil), 400)
+	}
+	read := func() (string, map[string]string) {
+		w := request(t, h, "GET", "/api/config", "", nil)
+		expectStatus(t, w, 200)
+		tag := w.Header().Get("ETag")
+		if tag == "" || !strings.Contains(w.Body.String(), `"value":"9007199254740993"`) {
+			t.Fatal("missing ETag or imprecise browser value")
+		}
+		return w.Body.String(), map[string]string{"If-Match": tag}
+	}
+	for _, action := range []struct{ path, body string }{{"scenario", `{"scenario":"cpu-spike"}`}, {"state", `{"enabled":false}`}} {
+		old, headers := read()
+		expectStatus(t, request(t, h, "POST", "/api/devices/device-0001/"+action.path, action.body, nil), 200)
+		expectStatus(t, request(t, h, "PUT", "/api/config", old, headers), 412)
+	}
+	if m.Status()[0].Running || m.Status()[0].Scenario != "cpu-spike" {
+		t.Fatal("stale editor replaced live changes")
+	}
+	current, headers := read()
+	expectStatus(t, request(t, h, "PUT", "/api/config", strings.Replace(current, "generic-switch-001", "new name", 1), headers), 200)
+	expectStatus(t, request(t, h, "PUT", "/api/config", current, headers), 412)
+	_, headers = read()
+	expectStatus(t, request(t, h, "PUT", "/api/config", `{"devices":[]}`, headers), 200)
+	if len(m.Status()) != 0 {
+		t.Fatal("cannot intentionally clear devices")
+	}
+}

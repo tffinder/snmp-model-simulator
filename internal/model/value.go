@@ -50,26 +50,26 @@ func numericOID(s string) (string, []uint32, error) {
 func CompareOID(a, b string) int { return compareOID(a, b) }
 
 func compareOID(a, b string) int {
-	_, aa, ae := numericOID(a)
-	_, bb, be := numericOID(b)
-	if ae != nil || be != nil {
-		return strings.Compare(a, b)
-	}
-	for i := 0; i < len(aa) && i < len(bb); i++ {
-		if aa[i] < bb[i] {
-			return -1
+	left, right := strings.TrimPrefix(a, "."), strings.TrimPrefix(b, ".")
+	for left != "" && right != "" {
+		x, l, _ := strings.Cut(left, ".")
+		y, r, _ := strings.Cut(right, ".")
+		if x != y {
+			u, e1 := strconv.ParseUint(x, 10, 32)
+			v, e2 := strconv.ParseUint(y, 10, 32)
+			if e1 != nil || e2 != nil {
+				return strings.Compare(a, b)
+			}
+			if u < v {
+				return -1
+			}
+			if u > v {
+				return 1
+			}
 		}
-		if aa[i] > bb[i] {
-			return 1
-		}
+		left, right = l, r
 	}
-	if len(aa) < len(bb) {
-		return -1
-	}
-	if len(aa) > len(bb) {
-		return 1
-	}
-	return 0
+	return strings.Compare(left, right)
 }
 
 func numericText(v any) (string, error) {

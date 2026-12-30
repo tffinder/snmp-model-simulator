@@ -42,3 +42,24 @@ GitHub Linux runner 实际启动发布的 amd64 容器，通过 Net-SNMP 客户�
 | --- | --- |
 | linux/amd64 | `sha256:647ad80a8681c9e3917115d9da5f71602d4393c1550d2eec3aa0618343ee19f9` |
 | linux/arm64 | `sha256:611cf40718e155ac1721901e14a75326d3600b067c623d05bbaa8780f14984d4` |
+
+## v0.1.1 本地回归与批量采集
+
+环境：Windows amd64、AMD Ryzen 5 5600、Go 1.27.5。`go vet -tags=fleet ./...`、`go test -count=1 ./...` 和示例配置校验通过。用 `walk-import` 实际导入 Net-SNMP 无类型空字符串和最大 Counter64，确认导出的 JSON 保留空字符串及十进制字符串 `"18446744073709551615"`。用模拟 DOM 和 API 运行页面脚本，检查草稿保留、HTTP 412 版本冲突和 `9007199254740993` 的精确往返。
+
+单 OID 基准（`go test -run '^$' -bench BenchmarkSingleOID -benchmem ./internal/agent`）：仅计模型查询和响应构造，优化后已预热索引，不含网络和 BER 编解码。
+
+| 每台接口数 | 修复前 | 修复后 | 修复后每次分配 |
+| ---: | ---: | ---: | ---: |
+| 4 | 2.32 ms | 1.55 µs | 464 B |
+| 128 | 131.59 ms | 2.75 µs | 464 B |
+
+用 `go test -tags fleet -count=1 -v -run '^TestLocalFleet$' ./internal/agent` 在本机回环地址启动设备，每台使用独立 UDP 端口、4 个接口，24 路并发。每台每轮用 SNMP v2c 遍历 system 子树，核对 7 个返回项和设备名称，含结束判断共 8 次请求。第一轮包含首次建索引的开销。Linux 如有需要先提高当前 shell 的文件描述符上限（如 `ulimit -Sn 4096`）。
+
+| 设备数 | 第一轮 | 第二轮 | 两轮请求总数 | 错误和丢弃 |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 20.08 ms | 11.50 ms | 1,600 | 0 |
+| 500 | 74.33 ms | 45.98 ms | 8,000 | 0 |
+| 1,000 | 142.36 ms | 95.13 ms | 16,000 | 0 |
+
+以上是一次本地测试结果，不代表跨网络、完整 MIB 或更大规模下的吞吐量。10,000 台的测试只检查生成配置及自动 MAC 前缀的唯一性。Linux 竞态检查、容器运行及 Net-SNMP 采集请查看 [对应版本的 Release 工作流](https://github.com/tffinder/snmp-model-simulator/actions/workflows/release.yml)。

@@ -120,3 +120,10 @@ func TestNoValuesAndReadFailure(t *testing.T) {
 type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestNetSNMPEmptyString(t *testing.T) {
+	v, err := Parse(strings.NewReader(`.1.3.6.1.2.1.1.4.0 = ""`))
+	if err != nil || len(v) != 1 || v[0].Type != "string" || v[0].Value != "" {
+		t.Fatalf("empty string: %#v, %v", v, err)
+	}
+}

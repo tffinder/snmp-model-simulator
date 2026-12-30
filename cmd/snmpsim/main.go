@@ -88,6 +88,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+		config.StringifyCounters(values)
 		b, err := json.MarshalIndent(values, "", "  ")
 		if err != nil {
 			return err

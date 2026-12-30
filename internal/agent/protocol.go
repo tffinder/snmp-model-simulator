@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"sort"
 	"strings"
 
 	"github.com/gosnmp/gosnmp"
@@ -10,24 +9,26 @@ import (
 
 // Respond implements read-only SNMP operations over a consistent point-in-time MIB view.
 func Respond(req *gosnmp.SnmpPacket, values []gosnmp.SnmpPDU) *gosnmp.SnmpPacket {
+	return respondView(req, model.StaticView(values))
+}
+
+func respondView(req *gosnmp.SnmpPacket, view *model.View) *gosnmp.SnmpPacket {
 	out := &gosnmp.SnmpPacket{Version: req.Version, Community: req.Community, PDUType: gosnmp.GetResponse, RequestID: req.RequestID}
-	if req.Version == gosnmp.Version1 {
-		visible := make([]gosnmp.SnmpPDU, 0, len(values))
-		for _, v := range values {
-			if v.Type != gosnmp.Counter64 {
-				visible = append(visible, v)
-			}
+	normalize := func(s string) string {
+		if strings.HasPrefix(s, ".") {
+			return s
 		}
-		values = visible
+		return "." + s
 	}
-	normalize := func(s string) string { return "." + strings.TrimPrefix(s, ".") }
+	visible := func(n int) bool { return req.Version != gosnmp.Version1 || view.Type(n) != gosnmp.Counter64 }
 	next := func(name string) gosnmp.SnmpPDU {
 		name = normalize(name)
-		n := sort.Search(len(values), func(i int) bool { return model.CompareOID(values[i].Name, name) > 0 })
-		if n == len(values) {
-			return gosnmp.SnmpPDU{Name: name, Type: gosnmp.EndOfMibView}
+		for n := view.Search(name, true); n < view.Len(); n++ {
+			if visible(n) {
+				return view.At(n)
+			}
 		}
-		return values[n]
+		return gosnmp.SnmpPDU{Name: name, Type: gosnmp.EndOfMibView}
 	}
 	if len(req.Variables) > 128 {
 		out.Error = gosnmp.TooBig
@@ -37,16 +38,15 @@ func Respond(req *gosnmp.SnmpPacket, values []gosnmp.SnmpPDU) *gosnmp.SnmpPacket
 	case gosnmp.GetRequest:
 		for _, q := range req.Variables {
 			name := normalize(q.Name)
-			n := sort.Search(len(values), func(i int) bool { return model.CompareOID(values[i].Name, name) >= 0 })
-			if n < len(values) && model.CompareOID(values[n].Name, name) == 0 {
-				out.Variables = append(out.Variables, values[n])
+			n := view.Search(name, false)
+			if n < view.Len() && model.CompareOID(view.Name(n), name) == 0 && visible(n) {
+				out.Variables = append(out.Variables, view.At(n))
 				continue
 			}
 			kind := gosnmp.NoSuchObject
 			if dot := strings.LastIndex(name, "."); dot > 0 {
-				prefix := name[:dot] + "."
-				for _, v := range values {
-					if strings.HasPrefix(v.Name, prefix) {
+				for i := view.Search(name[:dot], true); i < view.Len() && strings.HasPrefix(view.Name(i), name[:dot+1]); i++ {
+					if visible(i) {
 						kind = gosnmp.NoSuchInstance
 						break
 					}
@@ -111,4 +111,57 @@ func Respond(req *gosnmp.SnmpPacket, values []gosnmp.SnmpPDU) *gosnmp.SnmpPacket
 		}
 	}
 	return out
+}
+
+// GETBULK may return a shorter prefix. Find the longest prefix fitting the
+// wire budget, including BER lengths, OIDs and the community. Other PDUs
+// require all their bindings or an explicit tooBig response.
+func marshalResponse(response *gosnmp.SnmpPacket, bulk bool) ([]byte, error) {
+	const maxBytes = 60000
+	vars := response.Variables
+	if bulk {
+		// Avoid marshaling an arbitrarily large set of sampled strings in one pass.
+		remaining := maxBytes
+		for j, p := range vars {
+			if b, ok := p.Value.([]byte); ok {
+				remaining -= len(b)
+			}
+			if remaining < 0 {
+				vars = vars[:j]
+				break
+			}
+		}
+	}
+	candidate := *response
+	candidate.Variables = vars
+	if len(vars) > 0 || len(response.Variables) == 0 {
+		data, err := candidate.MarshalMsg()
+		if err != nil || len(data) <= maxBytes {
+			return data, err
+		}
+		if bulk {
+			var best []byte
+			for lo, hi := 1, len(vars)-1; lo <= hi; {
+				n := (lo + hi) / 2
+				candidate.Variables = vars[:n]
+				data, err = candidate.MarshalMsg()
+				if err != nil {
+					return nil, err
+				}
+				if len(data) <= maxBytes {
+					best = data
+					lo = n + 1
+				} else {
+					hi = n - 1
+				}
+			}
+			if best != nil {
+				return best, nil
+			}
+		}
+	}
+	candidate.Variables = nil
+	candidate.Error = gosnmp.TooBig
+	candidate.ErrorIndex = 0
+	return candidate.MarshalMsg()
 }

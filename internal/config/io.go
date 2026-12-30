@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"math"
 	"net"
@@ -13,15 +14,31 @@ import (
 	"strings"
 )
 
+const MaxBytes = 16 << 20
+
+// Start from defaults before decoding: a supplied cpu_percent of zero means idle.
+func (d *Device) UnmarshalJSON(data []byte) error {
+	type plain Device
+	item := plain{CPUPercent: 25}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	dec.UseNumber()
+	if err := dec.Decode(&item); err != nil {
+		return err
+	}
+	*d = Device(item)
+	return nil
+}
+
 var ProfileIDs = []string{"generic-switch", "generic-router", "cisco-switch", "huawei-switch", "h3c-switch", "linux", "windows"}
 
 func Decode(r io.Reader) (Config, error) {
 	var c Config
-	data, err := io.ReadAll(io.LimitReader(r, (16<<20)+1))
+	data, err := io.ReadAll(io.LimitReader(r, MaxBytes+1))
 	if err != nil {
 		return c, err
 	}
-	if len(data) > 16<<20 {
+	if len(data) > MaxBytes {
 		return c, fmt.Errorf("configuration exceeds 16 MiB")
 	}
 	data = bytes.TrimSpace(data)
@@ -59,6 +76,15 @@ func (c Config) Clone() Config {
 	return out
 }
 
+// MACPrefix reserves the locally administered unicast bits and leaves the
+// last octet for the interface index (zero denotes the bridge).
+func MACPrefix(id string) [5]byte {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(id))
+	n := h.Sum64()
+	return [5]byte{(byte(n>>32) & 0xfc) | 2, byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}
+}
+
 func (c *Config) Normalize() error {
 	if c.HTTP == "" {
 		c.HTTP = "127.0.0.1:8080"
@@ -68,10 +94,14 @@ func (c *Config) Normalize() error {
 	} else if n, e := strconv.Atoi(port); e != nil || n < 1 || n > 65535 {
 		return fmt.Errorf("http port must be 1..65535")
 	}
+	if c.Devices == nil {
+		return fmt.Errorf("devices must be an array; use [] to explicitly clear all devices")
+	}
 	if len(c.Devices) > 10000 {
 		return fmt.Errorf("maximum 10000 devices per configuration")
 	}
-	ids, endpoints := map[string]bool{}, map[string]bool{}
+	ids, ports := map[string]bool{}, map[int]string{}
+	macs := map[[5]byte]string{}
 	for i := range c.Devices {
 		d := &c.Devices[i]
 		fail := func(s string) error { return fmt.Errorf("device %d (%s): %s", i+1, d.ID, s) }
@@ -82,6 +112,11 @@ func (c *Config) Normalize() error {
 			return fail("duplicate id")
 		}
 		ids[d.ID] = true
+		prefix := MACPrefix(d.ID)
+		if owner, ok := macs[prefix]; ok {
+			return fail(fmt.Sprintf("generated MAC conflicts with %s; use another device id", owner))
+		}
+		macs[prefix] = d.ID
 		if d.Name == "" {
 			d.Name = d.ID
 		}
@@ -104,10 +139,10 @@ func (c *Config) Normalize() error {
 			return fail("UDP port must be 1..65535")
 		}
 		d.Listen = net.JoinHostPort(ip.String(), strconv.Itoa(n))
-		if endpoints[d.Listen] {
-			return fail("duplicate UDP listen address")
+		if previous, exists := ports[n]; exists {
+			return fail(fmt.Sprintf("UDP port %d already assigned to %s", n, previous))
 		}
-		endpoints[d.Listen] = true
+		ports[n] = d.ID
 		if d.Community == "" {
 			d.Community = "public"
 		}
@@ -137,9 +172,6 @@ func (c *Config) Normalize() error {
 		}
 		if d.DiskGB > 1048576 {
 			return fail("disk_gb must be <= 1048576")
-		}
-		if d.CPUPercent == 0 {
-			d.CPUPercent = 25
 		}
 		if !between(d.CPUPercent, 0, 100) {
 			return fail("cpu_percent must be 0..100")
@@ -184,13 +216,38 @@ func contains(xs []string, s string) bool {
 	return false
 }
 
+// StringifyCounters keeps exact 64-bit integer values when JSON is read by
+// a browser. Only use on a private copy or on records about to be exported.
+func StringifyCounters(records []OIDValue) {
+	for i, v := range records {
+		if strings.EqualFold(strings.TrimSpace(v.Type), "counter64") && v.Value != nil {
+			records[i].Value = fmt.Sprint(v.Value)
+		}
+	}
+}
+
 // Save replaces an existing file atomically; temporary data is never exposed with broad permissions.
 func Save(path string, c Config) error {
+	if c.Devices == nil {
+		return fmt.Errorf("devices must be an array")
+	}
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
-	b = append(b, 10)
+	// The serialized file (including whitespace) must be accepted by Load.
+	if len(b) >= MaxBytes {
+		b, err = json.Marshal(c)
+		if err != nil {
+			return err
+		}
+		if len(b) > MaxBytes {
+			return fmt.Errorf("configuration exceeds 16 MiB")
+		}
+	}
+	if len(b) < MaxBytes {
+		b = append(b, '\n')
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".snmpsim-*.json")
 	if err != nil {
 		return err

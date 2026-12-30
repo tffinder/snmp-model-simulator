@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref }}
+  group: snmpsim-release
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         shell: bash
         run: |
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo 'Use a version tag such as v0.1.0'; exit 1; }
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$ ]] || { echo 'Use a version tag such as v0.1.0'; exit 1; }
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -44,42 +44,14 @@ jobs:
       - run: go vet ./...
       - run: go test -race -count=1 ./...
 
-  binaries:
-    needs: verify
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.verify.outputs.tag }}
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.27.5'
-          cache: true
-      - name: Build six platforms and checksums
-        env:
-          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
-        run: bash scripts/build.sh "$RELEASE_TAG"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-binaries
-          path: dist/*
-          if-no-files-found: error
-      - name: Publish release assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+      - name: Walk 100, 500 and 1000 loopback devices
         shell: bash
         run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/* --clobber
-          else
-            gh release create "$RELEASE_TAG" dist/* --verify-tag --title "$RELEASE_TAG" --generate-notes
-          fi
+          ulimit -Sn 4096
+          go test -tags fleet -count=1 -v -run '^TestLocalFleet$' ./internal/agent
 
-  container:
-    needs: [verify, binaries]
+  publish:
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -87,47 +59,61 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.verify.outputs.tag }}
+          ref: ${{ needs.verify.outputs.commit }}
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: true
+      - name: Build six platforms and checksums
+        env:
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+        shell: bash
+        run: |
+          bash scripts/build.sh "$RELEASE_TAG"
+          docs="snmpsim_${RELEASE_TAG}_docs.zip"
+          zip -qr "dist/$docs" README.md LICENSE docs examples
+          (cd dist && sha256sum "$docs" >> SHA256SUMS && sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/linux"
+          tar xzf "dist/snmpsim_${RELEASE_TAG}_linux_amd64.tar.gz" -C "$RUNNER_TEMP/linux"
+          "$RUNNER_TEMP/linux/snmpsim" validate -config "$RUNNER_TEMP/linux/examples/lab.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-binaries
+          path: dist/*
+          if-no-files-found: error
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        id: meta
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=raw,value=latest
-            type=raw,value=${{ needs.verify.outputs.tag }}
-            type=semver,pattern={{version}},value=${{ needs.verify.outputs.tag }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.verify.outputs.tag }}
-      - name: Publish multi-platform container
+      - name: Stage multi-platform image by digest only
+        id: image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.revision=${{ needs.verify.outputs.commit }}
           build-args: |
             VERSION=${{ needs.verify.outputs.tag }}
             COMMIT=${{ needs.verify.outputs.commit }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Test published amd64 image with Net-SNMP
+      - name: Test staged amd64 image with Net-SNMP
         env:
           IMAGE: ghcr.io/${{ github.repository }}
-          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          DIGEST: ${{ steps.image.outputs.digest }}
         shell: bash
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y snmp
-          docker pull --platform linux/amd64 "$IMAGE:$RELEASE_TAG"
-          docker run --rm --platform linux/amd64 "$IMAGE:$RELEASE_TAG" validate -config /data/lab.json
+          docker pull --platform linux/amd64 "$IMAGE@$DIGEST"
+          docker run --rm --platform linux/amd64 "$IMAGE@$DIGEST" validate -config /data/lab.json
           docker run -d --name snmpsim-release --platform linux/amd64 \
-            -p 127.0.0.1:18080:8080 -p 127.0.0.1:1161-1167:1161-1167/udp "$IMAGE:$RELEASE_TAG"
+            -p 127.0.0.1:18080:8080 -p 127.0.0.1:1161-1167:1161-1167/udp "$IMAGE@$DIGEST"
           trap 'docker logs snmpsim-release; docker rm -f snmpsim-release' EXIT
           curl --retry 15 --retry-connrefused --retry-delay 1 --fail http://127.0.0.1:18080/api/health
           mkdir -p validation
@@ -147,12 +133,12 @@ jobs:
         env:
           IMAGE: ghcr.io/${{ github.repository }}
           RELEASE_TAG: ${{ needs.verify.outputs.tag }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST: ${{ steps.image.outputs.digest }}
         shell: bash
         run: |
           mkdir -p docker-dist
           : > docker-dist/DOCKER_SHA256SUMS
-          docker buildx imagetools inspect --raw "$IMAGE:$RELEASE_TAG" > docker-dist/manifest.json
+          docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" > docker-dist/manifest.json
           for arch in amd64 arm64; do
             digest=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' docker-dist/manifest.json)
             test -n "$digest"
@@ -164,7 +150,9 @@ jobs:
             docker save "$local_tag" | gzip -n > "docker-dist/$archive"
             (cd docker-dist && sha256sum "$archive") >> docker-dist/DOCKER_SHA256SUMS
           done
-          gh release upload "$RELEASE_TAG" docker-dist/*.tar.gz docker-dist/DOCKER_SHA256SUMS --clobber
+          (cd docker-dist && sha256sum -c DOCKER_SHA256SUMS)
+          docker load -i "docker-dist/snmpsim_${RELEASE_TAG}_docker_linux_amd64.tar.gz"
+          docker run --rm "snmpsim:$RELEASE_TAG-linux-amd64" validate -config /data/lab.json
       - name: Preserve container test evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -172,3 +160,39 @@ jobs:
           name: docker-snmp-validation
           path: validation/
           if-no-files-found: ignore
+      - name: Publish verified assets and promote the tested image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          IMAGE: ghcr.io/${{ github.repository }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        shell: bash
+        run: |
+          # Never replace a published release with assets from a rerun.
+          if draft=$(gh release view "$RELEASE_TAG" --json isDraft -q .isDraft 2>/dev/null); then
+            test "$draft" = true || { echo 'Release already published; use a new version.'; exit 1; }
+          else
+            notes=(--generate-notes)
+            if [[ -s docs/RELEASE-NOTES.md ]]; then notes=(--notes-file docs/RELEASE-NOTES.md); fi
+            gh release create "$RELEASE_TAG" --draft --verify-tag --title "$RELEASE_TAG" "${notes[@]}"
+          fi
+          gh release upload "$RELEASE_TAG" dist/* docker-dist/*.tar.gz docker-dist/DOCKER_SHA256SUMS --clobber
+          version=${RELEASE_TAG#v}
+          tags=(-t "$IMAGE:$RELEASE_TAG" -t "$IMAGE:$version")
+          latest=false
+          prerelease=false
+          if [[ $version == *-* ]]; then
+            prerelease=true
+          else
+            stable=$(git tag -l | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V)
+            minor=${version%.*}
+            if [[ $(grep -F "v$minor." <<< "$stable" | tail -1) == "$RELEASE_TAG" ]]; then
+              tags+=(-t "$IMAGE:$minor")
+            fi
+            if [[ $(tail -1 <<< "$stable") == "$RELEASE_TAG" ]]; then
+              latest=true
+              tags+=(-t "$IMAGE:latest")
+            fi
+          fi
+          docker buildx imagetools create "${tags[@]}" "$IMAGE@$DIGEST"
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease="$prerelease" --latest="$latest"

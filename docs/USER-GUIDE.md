@@ -1,10 +1,10 @@
 # SNMP 模拟器使用手册
 
-适用版本：v0.1.0。面向使用 Linux 二进制或 Docker 部署模拟器，并用采集机执行 SNMP 采集的开发和测试人员。
+适用版本：v0.1.1。面向使用 Linux 二进制或 Docker 部署模拟器，并用采集机执行 SNMP 采集的开发和测试人员。
 
-[返回首页](../README.md) · [版本下载](https://github.com/tffinder/snmp-model-simulator/releases/tag/v0.1.0) · [配置字段与 API](CONFIGURATION.md) · [部署与发布](DEPLOYMENT.md)
+[返回首页](../README.md) · [版本下载](https://github.com/tffinder/snmp-model-simulator/releases/tag/v0.1.1) · [配置字段与 API](CONFIGURATION.md) · [部署与发布](DEPLOYMENT.md)
 
-需要离线阅读时，可从同一 Release 下载 `snmpsim_v0.1.0_docs.zip`，其中包含本手册、配置/API 文档及部署示例。现有 v0.1.0 二进制归档可以继续使用，文档包单独下载即可。
+需要离线阅读时，可从同一 Release 下载 `snmpsim_v0.1.1_docs.zip`，其中包含本手册、配置/API 文档及部署示例。二进制归档也内含文档和示例。
 
 ## 目录
 
@@ -26,7 +26,7 @@
 
 ## 1. 先了解部署方式
 
-模拟器部署在一台 Linux 主机上，采集机通过网络访问这台主机的 UDP 端口。每个“设备”由一个独立的 IP 与 UDP 端口组合表示；默认七台设备共用模拟器主机的 IP，分别使用 1161～1167 端口。
+模拟器部署在一台 Linux 主机上，采集机通过网络访问这台主机的 UDP 端口。一台设备独占一个 UDP 端口号（包括已停用的设备）；默认七台设备共用模拟器主机的 IP，分别使用 1161～1167 端口。
 
 例如：模拟器主机为 `192.0.2.10`，Linux 模拟设备的采集目标就是 `192.0.2.10:1166`。本文所有 `192.0.2.10` 都是文档示例，使用时替换成你的服务器真实 IP。`0.0.0.0` 表示监听所有本机 IPv4 地址，不能填成采集目标。
 
@@ -44,7 +44,7 @@
 前提：Linux 主机已经能运行 Docker。镜像同时提供 `linux/amd64` 和 `linux/arm64`，Docker 会根据主机架构选择。
 
 ```bash
-docker pull ghcr.io/tffinder/snmp-model-simulator:v0.1.0
+docker pull ghcr.io/tffinder/snmp-model-simulator:v0.1.1
 
 docker run -d \
   --name snmpsim \
@@ -52,7 +52,7 @@ docker run -d \
   -p 127.0.0.1:8080:8080/tcp \
   -p 1161-1167:1161-1167/udp \
   -v snmpsim-data:/data \
-  ghcr.io/tffinder/snmp-model-simulator:v0.1.0
+  ghcr.io/tffinder/snmp-model-simulator:v0.1.1
 ```
 
 检查启动结果：
@@ -68,7 +68,7 @@ curl -fsS http://127.0.0.1:8080/api/health
 ```json
 {
   "status": "ok",
-  "version": "v0.1.0",
+  "version": "v0.1.1",
   "devices": 7,
   "running": 7
 }
@@ -97,19 +97,19 @@ docker compose -f compose.release.yaml logs --tail 30
 
 ## 3. Docker 离线部署
 
-在能联网的电脑从 [v0.1.0 Release](https://github.com/tffinder/snmp-model-simulator/releases/tag/v0.1.0) 下载对应架构的镜像包及 `DOCKER_SHA256SUMS`，再复制到 Linux 服务器。
+在能联网的电脑从 [v0.1.1 Release](https://github.com/tffinder/snmp-model-simulator/releases/tag/v0.1.1) 下载对应架构的镜像包及 `DOCKER_SHA256SUMS`，再复制到 Linux 服务器。
 
 | `uname -m` 输出 | 下载文件 | 导入后镜像名 |
 | --- | --- | --- |
-| `x86_64` | `snmpsim_v0.1.0_docker_linux_amd64.tar.gz` | `snmpsim:v0.1.0-linux-amd64` |
-| `aarch64` / `arm64` | `snmpsim_v0.1.0_docker_linux_arm64.tar.gz` | `snmpsim:v0.1.0-linux-arm64` |
+| `x86_64` | `snmpsim_v0.1.1_docker_linux_amd64.tar.gz` | `snmpsim:v0.1.1-linux-amd64` |
+| `aarch64` / `arm64` | `snmpsim_v0.1.1_docker_linux_arm64.tar.gz` | `snmpsim:v0.1.1-linux-arm64` |
 
 以 amd64 为例，进入文件所在目录执行：
 
 ```bash
 sha256sum -c DOCKER_SHA256SUMS --ignore-missing
-docker load -i snmpsim_v0.1.0_docker_linux_amd64.tar.gz
-docker run --rm snmpsim:v0.1.0-linux-amd64 version
+docker load -i snmpsim_v0.1.1_docker_linux_amd64.tar.gz
+docker run --rm snmpsim:v0.1.1-linux-amd64 version
 
 docker run -d \
   --name snmpsim \
@@ -117,14 +117,14 @@ docker run -d \
   -p 127.0.0.1:8080:8080/tcp \
   -p 1161-1167:1161-1167/udp \
   -v snmpsim-data:/data \
-  snmpsim:v0.1.0-linux-amd64
+  snmpsim:v0.1.1-linux-amd64
 ```
 
 校验输出中，你下载的镜像包应显示 `OK`。ARM 主机把文件名与镜像名中的 `amd64` 替换为 `arm64`。文件名只有 `linux_amd64`、没有 `docker_linux_amd64` 的归档是原生二进制包，不能交给 `docker load`。
 
 ## 4. Linux 二进制部署
 
-二进制包无需安装 Go 或 Node.js。下面的命令自动识别 amd64 / arm64，并下载固定的 v0.1.0 版本：
+二进制包无需安装 Go 或 Node.js。下面的命令自动识别 amd64 / arm64，并下载固定的 v0.1.1 版本：
 
 ```bash
 mkdir -p "$HOME/snmpsim"
@@ -136,7 +136,7 @@ case "$(uname -m)" in
   *) echo '当前发布包只提供 Linux amd64 / arm64'; exit 1 ;;
 esac
 
-SIM_VERSION=v0.1.0
+SIM_VERSION=v0.1.1
 curl -fLO "https://github.com/tffinder/snmp-model-simulator/releases/download/$SIM_VERSION/snmpsim_${SIM_VERSION}_linux_${SIM_ARCH}.tar.gz"
 curl -fLO "https://github.com/tffinder/snmp-model-simulator/releases/download/$SIM_VERSION/SHA256SUMS"
 sha256sum -c SHA256SUMS --ignore-missing
@@ -287,6 +287,8 @@ Linux 的设备描述应包含 `Linux` 和 `synthetic`；接口累计值应以 `
 
 原生二进制新增的端口可立即监听；Docker 新增设备后，还需要确保该 UDP 端口已经通过 `-p .../udp` 映射到宿主机。若创建容器时只映射 1161～1167，新增 1168 设备会显示在页面，但外部采集机仍不能访问 1168。需要用包含新端口的参数重新创建容器，并继续挂载原数据卷。
 
+如果修改尚未保存，切换页面会保留草稿。其他操作更新了配置时，保存会提示冲突；请先导出草稿，重新读取并合并修改，再保存。
+
 页面导入 JSON 后，只会将内容载入编辑器，还需要点击“保存并应用”。页面或 API 保存成功会更新 `-config` 指定的文件。直接修改磁盘文件不会自动重新加载；应重启进程，或通过页面 / `PUT /api/config` 应用配置。HTTP 监听地址必须重启才能改。
 
 ## 8. 测试告警与故障恢复
@@ -343,7 +345,7 @@ Linux 的设备描述应包含 `Linux` 和 `synthetic`；接口累计值应以 `
 ```bash
 docker run --rm \
   -v snmpsim-fleet-data:/data \
-  ghcr.io/tffinder/snmp-model-simulator:v0.1.0 \
+  ghcr.io/tffinder/snmp-model-simulator:v0.1.1 \
   generate -count 100 -base-port 2161 -bind 0.0.0.0 -output /data/fleet.json
 
 docker run -d \
@@ -352,7 +354,7 @@ docker run -d \
   -p 127.0.0.1:8081:8080/tcp \
   -p 2161-2260:2161-2260/udp \
   -v snmpsim-fleet-data:/data \
-  ghcr.io/tffinder/snmp-model-simulator:v0.1.0 \
+  ghcr.io/tffinder/snmp-model-simulator:v0.1.1 \
   serve -config /data/fleet.json -http 0.0.0.0:8080
 ```
 
@@ -360,7 +362,7 @@ docker run -d \
 
 ### 采集器要求独立 IP / UDP 161
 
-需要先在 Linux 主机或容器网络中分配实际可用的多个 IP，然后将各设备 `listen` 配置为不同的 `IP:161`。本程序只监听已有地址，不会自动创建虚拟 IP 或配置路由。
+同一实例不能重复使用端口号。采集器固定使用 161 时，可以在不同的宿主 IP 上将外部的 161 分别映射到容器内唯一的端口，例如 `-p 192.0.2.10:161:1161/udp -p 192.0.2.11:161:1162/udp`。先给宿主机配置这两个实际可用的地址。
 
 只希望把第一台设备改为主机 UDP 161 时，可以把 Docker 的第一台映射改成 `-p 161:1161/udp`。它只提供一台设备的入口，不会把七台设备合并到一个端口。原生进程监听 161 时需要相应的低端口绑定权限。更多部署布局见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
@@ -408,7 +410,7 @@ snmpwalk -v2c -c YOUR_COMMUNITY -On udp:DEVICE_IP:161 .1.3.6.1 > device.walk
 
 生成的 `overrides.json` 是数组，将其填入目标设备的 `overrides` 字段。也可以在设备对象中设置 `"walk_file": "device.walk"`，并将采样文件放在配置文件同一目录；`walk_file` 的相对路径从配置文件目录开始解析。Docker 中该文件也必须存在于容器内，例如 `/data/device.walk`。
 
-v0.1.0 导入器要求 `OID = TYPE: value` 或数值 `.snmprec` 格式。某些 Net-SNMP 输出会把空字符串打印成 `OID = ""`，需要先改为 `OID = STRING: ""`；其他无类型或跨多行字符串也需要先整理。错误会标明行号。不要使用省略类型的 `-Oq` / `-Ov`。
+导入器支持 `OID = TYPE: value`、无类型空字符串 `OID = ""` 及数值 `.snmprec` 格式。其他无类型或跨多行字符串需先整理；不要使用省略类型的 `-Oq` / `-Ov`。`walk-import` 将 Counter64 导出为十进制字符串，以便管理页面精确往返。
 
 优先级依次为内置模型、walk 文件、显式 overrides，后者覆盖前者。采样中的计数器、运行时间等固定值也会覆盖动态模型；如需动态模拟，应删除这些固定覆盖项。
 
@@ -439,6 +441,8 @@ docker cp snmpsim:/data/lab.json ./lab-backup.json
 如使用 `walk_file`，还需要备份所有采样文件。备份保存设备定义、community 和场景；历史流量曲线、请求统计、运行时间和累计计数器不持久保存。
 
 ### 升级
+
+从 v0.1.0 升级前：用新版本执行 `snmpsim validate -config lab.json`。若各 IP 使用同一个端口号，先改为每台不同的端口，并更新采集机和 Docker 映射。自动生成的 MAC 会变化一次，后续仅更改流量种子时保持稳定。相同配置和相同采样内容的设备在其他设备启停或保存时继续累计计数；手动修改采样内容后请重新应用完整配置。
 
 先备份，再拉取目标版本，停止并移除旧容器，用新镜像和原来的 `-v snmpsim-data:/data` 重新创建。保留同一个数据卷可继续使用已有配置；不要在保留数据的升级中删除卷。已有卷不会被新镜像中的示例配置覆盖。
 
@@ -519,19 +523,21 @@ curl -fsS -X POST \
   -d '{"scenario":"normal"}' \
   http://127.0.0.1:8080/api/devices/device-0006/scenario
 
-# 导出当前完整配置
-curl -fsS -H "Authorization: Bearer $SNMPSIM_API_TOKEN" \
+# 导出配置并保存版本号
+curl -fsS -D config-headers.txt -H "Authorization: Bearer $SNMPSIM_API_TOKEN" \
   http://127.0.0.1:8080/api/config -o current-config.json
 
-# 修改 current-config.json 后应用完整配置
-curl -fsS -X PUT \
+# 修改 current-config.json 后应用完整配置；HTTP 412 表示版本已过期
+etag=$(awk 'tolower($1)=="etag:" {gsub(/\r/,"",$2);print $2}' config-headers.txt)
+test -n "$etag" && curl -fsS -X PUT \
+  -H "If-Match: $etag" \
   -H "Authorization: Bearer $SNMPSIM_API_TOKEN" \
   -H 'Content-Type: application/json' \
   --data-binary @current-config.json \
   http://127.0.0.1:8080/api/config
 ```
 
-完整配置 PUT 会替换整份设备列表，不能只提交单个设备或几个字段。保留当前 `http` 值；更改 HTTP 地址需要重启。故障场景请求成功返回 `"ok": true` 后，等待采集机下一轮采集即可观察变化。完整端点说明见 [CONFIGURATION.md](CONFIGURATION.md)。
+完整配置必须含有 `devices` 数组，`[]` 会清空所有设备。PUT 会替换整份设备列表，不能只提交单个设备或几个字段。保留当前 `http` 值；更改 HTTP 地址需要重启。故障场景请求成功返回 `"ok": true` 后，等待采集机下一轮采集即可观察变化。完整端点说明见 [CONFIGURATION.md](CONFIGURATION.md)。
 
 ## 14. 常见问题
 
@@ -556,7 +562,7 @@ curl -fsS -X PUT \
 | Docker 中没有 sh/bash | 镜像基于 scratch，没有 shell；使用 docker logs/cp 和 snmpsim 自身命令 |
 | API 返回 401 | 页面“访问令牌”和 Authorization Bearer 值是否与启动环境一致 |
 | API 报 HTTP 地址需重启 | PUT 中 http 与当前运行地址不同；从 GET /api/config 导出后再修改设备 |
-| 导入时报 missing SNMP value type | 保留 -On 与类型标签；把无类型空字符串规范成 STRING: ""，按行号检查 |
+| 导入时报 missing SNMP value type | 保留 -On 与类型标签；检查其他缺失类型的记录（空字符串已支持），按行号检查 |
 
 本机抓包排查可在有 tcpdump 的 Linux 主机上使用 `sudo tcpdump -ni any udp portrange 1161-1167`，确认请求与响应是否经过。
 
@@ -566,6 +572,6 @@ curl -fsS -X PUT \
 - 厂家模型提供合成的设备身份及 CPU / 内存 OID 子集，不等同于某一真实型号的完整固件。
 - 模拟流量通过接口计数器体现；标称 1 Gbit/s 不会让宿主机额外发送 1 Gbit/s 的业务报文。
 - 进程可接受最多 10,000 台设备的配置，每台最多 128 个接口；这是输入限制，不是已经验证的容量或吞吐保证。
-- v0.1.0 已在 GitHub Linux runner 上实际运行 amd64 容器，并通过七类设备的 Net-SNMP 采集。arm64 已构建并验证架构，尚未进行 ARM 主机原生运行验收。详见 [BUILD-VALIDATION.md](BUILD-VALIDATION.md)。
+- 历史版本 v0.1.0 已在 GitHub Linux runner 上实际运行 amd64 容器，并通过七类设备的 Net-SNMP 采集。arm64 已构建并验证架构，尚未进行 ARM 主机原生运行验收。详见 [BUILD-VALIDATION.md](BUILD-VALIDATION.md)。
 
 建议首次联调按顺序完成：默认七设备启动 → 采集机读取 system 表 → 接口两次采样计算速率 → Linux/Windows 资源指标 → 注入故障并恢复 → 再增加设备规模。

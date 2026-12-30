@@ -104,6 +104,9 @@ func parseWalkLine(line string) (config.OIDValue, bool, error) {
 	if isEndMarker(right) {
 		return config.OIDValue{}, true, nil
 	}
+	if right == `""` {
+		return config.OIDValue{OID: oid, Type: "string", Value: ""}, false, nil
+	}
 	if strings.EqualFold(right, "NULL") {
 		return config.OIDValue{OID: oid, Type: "null"}, false, nil
 	}

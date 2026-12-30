@@ -1,7 +1,9 @@
 package model
 
 import (
+	"bytes"
 	"math"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -213,5 +215,77 @@ func TestLastChangePersistsAfterRecovery(t *testing.T) {
 		if got := lastInterfaceChange(test.at, 1, history); got != test.want {
 			t.Errorf("at %v lastChange=%v want%v", test.at, got, test.want)
 		}
+	}
+}
+
+func TestCiscoMemoryPoolsMatchMetrics(t *testing.T) {
+	for _, mb := range []uint64{8192, 4097, 1048576} {
+		m, boot := testModel(t, "cisco-switch")
+		m.device.MemoryMB = mb
+		for _, scenario := range []string{"normal", "memory-pressure"} {
+			m.setScenarioAt(scenario, boot.Add(time.Second))
+			at := boot.Add(time.Minute)
+			var used, free uint64
+			values := snapshotMap(m, at)
+			for pool := 1; ; pool++ {
+				ix := strconv.Itoa(pool)
+				base := ".1.3.6.1.4.1.9.9.48.1.1.1."
+				u, ok := values[base+"5."+ix]
+				if !ok {
+					break
+				}
+				used += uint64(u.Value.(uint32))
+				free += uint64(values[base+"6."+ix].Value.(uint32))
+			}
+			if used+free != mb<<20 || math.Abs(100*float64(used)/float64(used+free)-m.Metrics(at).MemoryPercent) > .0001 {
+				t.Fatalf("%s %d MiB: used=%d free=%d", scenario, mb, used, free)
+			}
+		}
+	}
+}
+
+func TestFleetMACsUniqueAndStable(t *testing.T) {
+	c, err := config.Generate(10000, 1161, "0.0.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[[5]byte]string{}
+	for _, d := range c.Devices {
+		prefix := config.MACPrefix(d.ID)
+		if previous := seen[prefix]; previous != "" || prefix[0]&3 != 2 {
+			t.Fatalf("invalid MAC: %s and %s share %x", previous, d.ID, prefix)
+		}
+		seen[prefix] = d.ID
+	}
+	mac := func(d config.Device, oid string) []byte {
+		m, err := New(d, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snapshotMap(m, time.Now())[oid].Value.([]byte)
+	}
+	bridge := ".1.3.6.1.2.1.17.1.1.0"
+	port := ".1.3.6.1.2.1.2.2.1.6.1"
+	a, b := c.Devices[37], c.Devices[123]
+	if bytes.Equal(mac(a, bridge), mac(b, bridge)) || bytes.Equal(mac(a, port), mac(b, port)) {
+		t.Fatal("repeated device MAC")
+	}
+	before := mac(a, port)
+	a.Traffic.Seed++
+	if !bytes.Equal(before, mac(a, port)) {
+		t.Fatal("changing traffic seed changed a physical address")
+	}
+}
+
+func TestViewPinsScenarioAndClock(t *testing.T) {
+	m, boot := testModel(t, "linux")
+	at := boot.Add(30 * time.Second)
+	v := m.View(at)
+	m.setScenarioAt("link-down", boot.Add(10*time.Second))
+	get := func(view *View, oid string) any { return view.At(view.Search(oid, false)).Value }
+	status := ".1.3.6.1.2.1.2.2.1.8.1"
+	octets := ".1.3.6.1.2.1.31.1.1.1.6.1"
+	if get(v, status) != 1 || get(v, octets) != uint64(937500000) || get(m.View(at), status) != 2 || get(m.View(at), octets) != uint64(312500000) {
+		t.Fatal("partial or stale snapshot")
 	}
 }

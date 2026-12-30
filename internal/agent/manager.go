@@ -24,6 +24,7 @@ import (
 
 type instance struct {
 	config                               config.Device
+	imported                             []config.OIDValue
 	model                                *model.Model
 	scenario                             atomic.Value
 	requests, responses, dropped, errors atomic.Uint64
@@ -50,6 +51,7 @@ type DeviceStatus struct {
 type Manager struct {
 	mu        sync.RWMutex
 	cfg       config.Config
+	revision  uint64
 	instances map[string]*instance
 	endpoints map[string]*endpoint
 	path      string
@@ -60,20 +62,34 @@ type Manager struct {
 }
 
 func New(c config.Config, path string) (*Manager, error) {
-	m := &Manager{instances: map[string]*instance{}, endpoints: map[string]*endpoint{}, path: path, done: make(chan struct{}), workers: make(chan struct{}, 256)}
-	if err := m.apply(c, false); err != nil {
+	m := &Manager{revision: rand.Uint64(), instances: map[string]*instance{}, endpoints: map[string]*endpoint{}, path: path, done: make(chan struct{}), workers: make(chan struct{}, 256)}
+	if err := m.applyLocked(c, false, true); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
-func (m *Manager) Config() config.Config       { m.mu.RLock(); defer m.mu.RUnlock(); return m.cfg.Clone() }
-func (m *Manager) Apply(c config.Config) error { return m.apply(c, true) }
-func (m *Manager) apply(c config.Config, persist bool) error {
+func (m *Manager) Config() config.Config { m.mu.RLock(); defer m.mu.RUnlock(); return m.cfg.Clone() }
+
+var ErrConfigChanged = errors.New("configuration changed; reload before saving")
+
+func (m *Manager) etagLocked() string { return fmt.Sprintf("\"config-%x\"", m.revision) }
+func (m *Manager) ConfigWithETag() (config.Config, string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.cfg.Clone(), m.etagLocked()
+}
+func (m *Manager) Apply(c config.Config) error { return m.ApplyIfMatch(c, "") }
+
+// Check and commit under the same lock, including changes via the state/scenario APIs.
+func (m *Manager) ApplyIfMatch(c config.Config, tag string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.applyLocked(c, persist)
+	if tag != "" && tag != "*" && tag != m.etagLocked() {
+		return ErrConfigChanged
+	}
+	return m.applyLocked(c, true, true)
 }
-func (m *Manager) applyLocked(c config.Config, persist bool) error {
+func (m *Manager) applyLocked(c config.Config, persist, reloadSamples bool) error {
 	if m.closed {
 		return fmt.Errorf("simulator is closed")
 	}
@@ -81,6 +97,10 @@ func (m *Manager) applyLocked(c config.Config, persist bool) error {
 		return fmt.Errorf("configuration JSON: %w", err)
 	}
 	c = c.Clone()
+	// Keep numeric uploads and browser round trips semantically identical.
+	for i := range c.Devices {
+		config.StringifyCounters(c.Devices[i].Overrides)
+	}
 	if err := c.Normalize(); err != nil {
 		return err
 	}
@@ -96,27 +116,33 @@ func (m *Manager) applyLocked(c config.Config, persist bool) error {
 		}
 	}
 	for _, d := range c.Devices {
-		mc := d
-		if d.WalkFile != "" {
+		inst := m.instances[d.ID]
+		var imported []config.OIDValue
+		if d.WalkFile != "" && !reloadSamples && inst != nil {
+			imported = inst.imported
+		} else if d.WalkFile != "" {
 			p := d.WalkFile
 			if !filepath.IsAbs(p) && m.path != "" {
 				p = filepath.Join(filepath.Dir(m.path), p)
 			}
-			imported, err := walk.ParseFile(p)
+			var err error
+			imported, err = walk.ParseFile(p)
 			if err != nil {
 				rollback()
 				return fmt.Errorf("%s walk_file: %w", d.ID, err)
 			}
-			mc.Overrides = append(imported, d.Overrides...)
 		}
-		inst := m.instances[d.ID]
-		if inst == nil || !reflect.DeepEqual(inst.config, d) || d.WalkFile != "" {
+		if inst == nil || !reflect.DeepEqual(inst.config, d) || !reflect.DeepEqual(inst.imported, imported) {
+			mc := d
+			if len(imported) > 0 {
+				mc.Overrides = append(imported[:len(imported):len(imported)], d.Overrides...)
+			}
 			mdl, err := model.New(mc, time.Now())
 			if err != nil {
 				rollback()
 				return fmt.Errorf("%s: %w", d.ID, err)
 			}
-			inst = &instance{config: d, model: mdl}
+			inst = &instance{config: d, model: mdl, imported: imported}
 			inst.scenario.Store(d.Scenario)
 		}
 		instances[d.ID] = inst
@@ -157,6 +183,7 @@ func (m *Manager) applyLocked(c config.Config, persist bool) error {
 		}
 	}
 	m.cfg = c
+	m.revision++
 	m.instances = instances
 	m.endpoints = eps
 	for _, ep := range created {
@@ -216,6 +243,7 @@ func (m *Manager) SetScenario(id, scenario string) error {
 	m.instances[id].scenario.Store(scenario)
 	m.instances[id].config.Scenario = scenario
 	m.cfg = c
+	m.revision++
 	return nil
 }
 func (m *Manager) SetEnabled(id string, enabled bool) error {
@@ -225,7 +253,7 @@ func (m *Manager) SetEnabled(id string, enabled bool) error {
 	for j := range c.Devices {
 		if c.Devices[j].ID == id {
 			c.Devices[j].Disabled = !enabled
-			return m.applyLocked(c, true)
+			return m.applyLocked(c, true, false)
 		}
 	}
 	return fmt.Errorf("device not found: %s", id)
@@ -302,18 +330,12 @@ func (m *Manager) handle(ep *endpoint, i *instance, peer *net.UDPAddr, b []byte)
 			return
 		}
 	}
-	response := Respond(req, i.model.Snapshot(time.Now()))
+	response := respondView(req, i.model.View(time.Now()))
 	if response == nil {
 		i.dropped.Add(1)
 		return
 	}
-	data, err := response.MarshalMsg()
-	if err == nil && len(data) > 60000 {
-		response.Variables = nil
-		response.Error = gosnmp.TooBig
-		response.ErrorIndex = 0
-		data, err = response.MarshalMsg()
-	}
+	data, err := marshalResponse(response, req.PDUType == gosnmp.GetBulkRequest)
 	if err != nil {
 		i.errors.Add(1)
 		return
