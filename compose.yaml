@@ -1,0 +1,23 @@
+services:
+  snmpsim:
+    image: ghcr.io/tffinder/snmp-model-simulator:latest
+    build:
+      context: .
+      args:
+        VERSION: local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080/tcp"
+      - "1161-1167:1161-1167/udp"
+    environment:
+      SNMPSIM_API_TOKEN: ${SNMPSIM_API_TOKEN:-}
+    volumes:
+      - snmpsim-data:/data
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  snmpsim-data:

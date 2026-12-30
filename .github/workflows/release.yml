@@ -1,0 +1,174 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag, for example v0.1.0'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - name: Verify existing version tag
+        id: version
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo 'Use a version tag such as v0.1.0'; exit 1; }
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: true
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
+  binaries:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: true
+      - name: Build six platforms and checksums
+        env:
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+        run: bash scripts/build.sh "$RELEASE_TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-binaries
+          path: dist/*
+          if-no-files-found: error
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+        shell: bash
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* --verify-tag --title "$RELEASE_TAG" --generate-notes
+          fi
+
+  container:
+    needs: [verify, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest
+            type=raw,value=${{ needs.verify.outputs.tag }}
+            type=semver,pattern={{version}},value=${{ needs.verify.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.verify.outputs.tag }}
+      - name: Publish multi-platform container
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.verify.outputs.tag }}
+            COMMIT=${{ needs.verify.outputs.commit }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Test published amd64 image with Net-SNMP
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y snmp
+          docker pull --platform linux/amd64 "$IMAGE:$RELEASE_TAG"
+          docker run --rm --platform linux/amd64 "$IMAGE:$RELEASE_TAG" validate -config /data/lab.json
+          docker run -d --name snmpsim-release --platform linux/amd64 \
+            -p 127.0.0.1:18080:8080 -p 127.0.0.1:1161-1167:1161-1167/udp "$IMAGE:$RELEASE_TAG"
+          trap 'docker logs snmpsim-release; docker rm -f snmpsim-release' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 --fail http://127.0.0.1:18080/api/health
+          mkdir -p validation
+          for port in {1161..1167}; do
+            snmpwalk -v2c -c public -On -t 2 -r 1 "udp:127.0.0.1:$port" .1.3.6.1.2.1.1 | tee "validation/system-$port.txt"
+            grep -q '.1.3.6.1.2.1.1.1.0 = STRING:' "validation/system-$port.txt"
+          done
+          snmpwalk -v1 -c public -On -t 2 -r 1 udp:127.0.0.1:1161 .1.3.6.1.2.1.1 | tee validation/v1-walk.txt
+          grep -q '.1.3.6.1.2.1.1.1.0 = STRING:' validation/v1-walk.txt
+          snmpbulkwalk -v2c -c public -On -t 2 -r 1 udp:127.0.0.1:1161 .1.3.6.1.2.1.31.1.1.1.6 | tee validation/counter64.txt
+          grep -q 'Counter64:' validation/counter64.txt
+          snmpwalk -v2c -c public -On -t 2 -r 1 udp:127.0.0.1:1166 .1.3.6.1.2.1.25 | tee validation/linux-host-resources.txt
+          grep -q '.1.3.6.1.2.1.25.' validation/linux-host-resources.txt
+          snmpwalk -v2c -c public -On -t 2 -r 1 udp:127.0.0.1:1167 .1.3.6.1.2.1.25 | tee validation/windows-host-resources.txt
+          grep -q '.1.3.6.1.2.1.25.' validation/windows-host-resources.txt
+      - name: Export offline Docker archives for both architectures
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          mkdir -p docker-dist
+          : > docker-dist/DOCKER_SHA256SUMS
+          docker buildx imagetools inspect --raw "$IMAGE:$RELEASE_TAG" > docker-dist/manifest.json
+          for arch in amd64 arm64; do
+            digest=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' docker-dist/manifest.json)
+            test -n "$digest"
+            docker pull --platform "linux/$arch" "$IMAGE@$digest"
+            local_tag="snmpsim:$RELEASE_TAG-linux-$arch"
+            docker tag "$IMAGE@$digest" "$local_tag"
+            test "$(docker image inspect --format '{{.Architecture}}' "$local_tag")" = "$arch"
+            archive="snmpsim_${RELEASE_TAG}_docker_linux_${arch}.tar.gz"
+            docker save "$local_tag" | gzip -n > "docker-dist/$archive"
+            (cd docker-dist && sha256sum "$archive") >> docker-dist/DOCKER_SHA256SUMS
+          done
+          gh release upload "$RELEASE_TAG" docker-dist/*.tar.gz docker-dist/DOCKER_SHA256SUMS --clobber
+      - name: Preserve container test evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-snmp-validation
+          path: validation/
+          if-no-files-found: ignore
