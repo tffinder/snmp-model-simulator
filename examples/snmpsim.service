@@ -1,0 +1,19 @@
+[Unit]
+Description=SNMP Model Simulator
+After=network.target
+
+[Service]
+User=snmpsim
+Group=snmpsim
+WorkingDirectory=/var/lib/snmpsim
+EnvironmentFile=-/etc/snmpsim.env
+ExecStart=/usr/local/bin/snmpsim serve -config /var/lib/snmpsim/lab.json -http 127.0.0.1:8080
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/snmpsim
+
+[Install]
+WantedBy=multi-user.target

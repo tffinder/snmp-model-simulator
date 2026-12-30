@@ -7,6 +7,9 @@ $taskOldGOOS = $env:GOOS
 $taskOldGOARCH = $env:GOARCH
 $taskOldCGO = $env:CGO_ENABLED
 try {
+    foreach ($taskDirectory in @('docs','examples')) {
+        if (!(Test-Path -LiteralPath $taskDirectory -PathType Container)) { throw "Missing release content directory: $taskDirectory" }
+    }
     $taskCommit = (& git rev-parse --short=12 HEAD 2>$null)
     if ($LASTEXITCODE -ne 0 -or !$taskCommit) { $taskCommit = 'unknown' }
     $taskDate = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
@@ -27,8 +30,7 @@ try {
             & go build -trimpath -ldflags "-s -w -X main.version=$Version -X main.commit=$taskCommit -X main.date=$taskDate" -o (Join-Path $taskStage $taskExecutable) ./cmd/snmpsim
             if ($LASTEXITCODE -ne 0) { throw "Build failed: $taskTarget" }
             Copy-Item -LiteralPath 'README.md','LICENSE' -Destination $taskStage
-            New-Item -ItemType Directory -Path (Join-Path $taskStage 'examples') | Out-Null
-            Copy-Item -LiteralPath 'examples/lab.json' -Destination (Join-Path $taskStage 'examples')
+            Copy-Item -LiteralPath 'docs','examples' -Destination $taskStage -Recurse
             if ($taskOS -eq 'windows') {
                 $taskArchive = "$taskName.zip"
                 Compress-Archive -Path (Join-Path $taskStage '*') -DestinationPath (Join-Path $taskOutput $taskArchive) -Force

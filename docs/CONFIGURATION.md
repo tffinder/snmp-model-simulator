@@ -1,5 +1,7 @@
 # 配置与管理 API
 
+首次部署与采集机联调请先阅读[中文使用手册](USER-GUIDE.md)。
+
 配置使用 JSON。`serve -config PATH` 读取对应文件，`validate -config PATH` 执行同样的配置与模型检查。建议先复制 `examples/lab.json` 再编辑。
 
 ## 设备配置

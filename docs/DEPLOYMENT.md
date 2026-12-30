@@ -1,5 +1,7 @@
 # 部署、构建与发布
 
+直接使用已发布的 Linux 二进制或 Docker 镜像，请从[中文使用手册](USER-GUIDE.md)开始；本页补充部署布局、源码构建和发布流程。
+
 交付以 Linux 二进制与 Linux Docker 镜像为主；Release 同时提供 amd64 和 arm64 架构，另附 Windows / macOS 开发用构建。
 
 ## 二进制部署

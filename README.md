@@ -4,7 +4,9 @@
 
 它生成符合模型的 SNMP 响应和随时间变化的接口计数器，适合验证设备发现、指标采集、速率计算、阈值告警、超时和重试。模拟的 1 Gbit/s 接口负载通过计数器体现；本工具不会额外发送 1 Gbit/s 的业务报文。
 
-[公开源码](https://github.com/tffinder/snmp-model-simulator) · [下载二进制](https://github.com/tffinder/snmp-model-simulator/releases) · [构建状态](https://github.com/tffinder/snmp-model-simulator/actions) · [配置与 API](docs/CONFIGURATION.md) · [部署与发布](docs/DEPLOYMENT.md)
+[使用手册](docs/USER-GUIDE.md) · [公开源码](https://github.com/tffinder/snmp-model-simulator) · [下载二进制](https://github.com/tffinder/snmp-model-simulator/releases) · [构建状态](https://github.com/tffinder/snmp-model-simulator/actions) · [配置与 API](docs/CONFIGURATION.md) · [部署与发布](docs/DEPLOYMENT.md)
+
+第一次使用请从 **[中文使用手册](docs/USER-GUIDE.md)** 开始：包含 Docker 在线/离线部署、Linux 下载与后台服务、远程打开管理页面、采集机参数、常用 OID、故障注入、批量设备、持久化和排错。仅使用发布镜像时，可直接采用 [独立 Compose 示例](examples/compose.release.yaml)。
 
 ## 能力
 
@@ -61,7 +63,7 @@ docker compose up -d
 docker compose logs -f
 ```
 
-Compose 使用公开 GHCR 镜像；首次镜像尚未发布，或希望构建当前源码时，执行 `docker compose up -d --build`。默认映射 UDP 1161～1167，管理页面仅映射到宿主机 `127.0.0.1:8080`，配置保存在 `snmpsim-data` 命名卷。数据卷首次创建时从镜像初始化示例配置；升级镜像会保留已有卷中的配置。
+Compose 使用已公开的 GHCR 镜像；希望构建当前源码时，执行 `docker compose up -d --build`。仅部署已发布版本时，可使用 [compose.release.yaml](examples/compose.release.yaml)。默认映射 UDP 1161～1167，管理页面仅映射到宿主机 `127.0.0.1:8080`，配置保存在 `snmpsim-data` 命名卷。数据卷首次创建时从镜像初始化示例配置；升级镜像会保留已有卷中的配置。
 
 也可以直接运行镜像：
 
@@ -129,7 +131,7 @@ $env:SNMPSIM_API_TOKEN = 'replace-with-a-long-random-test-token'
 .\snmpsim.exe serve -config .\examples\lab.json -http 0.0.0.0:8080
 ```
 
-页面可输入此令牌；API 使用 `Authorization: Bearer ...`。远程管理请通过受控网络或 HTTPS 反向代理访问。此令牌用于管理 API，SNMP v1/v2c 使用每台设备配置的 community，两者互相独立。
+页面可输入此令牌；API 使用 `Authorization: Bearer ...`。远程管理可使用受控测试网络，或按[使用手册](docs/USER-GUIDE.md#5-打开管理页面)建立 SSH 隧道访问。此令牌用于管理 API，SNMP v1/v2c 使用每台设备配置的 community，两者互相独立。
 
 ## 从源码构建
 

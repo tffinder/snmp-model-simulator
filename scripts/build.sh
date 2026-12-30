@@ -6,6 +6,12 @@ if [[ ! "$version" =~ ^[A-Za-z0-9._+-]+$ ]]; then
   echo 'Version may contain only letters, digits, dot, underscore, plus and hyphen.' >&2
   exit 1
 fi
+for directory in docs examples; do
+  if [[ ! -d "$directory" ]]; then
+    echo "Missing release content directory: $directory" >&2
+    exit 1
+  fi
+done
 commit="$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
 build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 output="$PWD/dist"
@@ -24,8 +30,7 @@ for platform in linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/amd64
     -ldflags "-s -w -X main.version=$version -X main.commit=$commit -X main.date=$build_date" \
     -o "$stage/$executable" ./cmd/snmpsim
   cp README.md LICENSE "$stage/"
-  mkdir -p "$stage/examples"
-  cp examples/lab.json "$stage/examples/"
+  cp -R docs examples "$stage/"
   if [[ "$target_os" == windows ]]; then
     archive="$name.zip"
     (cd "$stage" && zip -q -r "$output/$archive" .)
