@@ -25,3 +25,20 @@
 使用校验 SHA-256 后的官方 actionlint 1.7.12 对 `ci.yml` 和 `release.yml` 检查通过。PowerShell 脚本通过 AST 语法检查，Bash 脚本通过 `bash -n`。
 
 所有 GitHub Action 引用固定到核查过的官方仓库提交 SHA。Docker 构建及 Linux race detector 由 GitHub Actions 执行；本机没有 Docker 引擎，未宣称本地容器构建成功。二进制归档与容器镜像最终发布需要对应 Release 工作流全部成功。
+
+## v0.1.0 公开发布验证
+
+提交 `7b90d82343823bed206d03cdee49f4a22fb3c548` 的两个 [CI 运行](https://github.com/tffinder/snmp-model-simulator/actions) 全部成功。[Release 运行 52743007365](https://github.com/tffinder/snmp-model-simulator/actions/runs/52743007365) 的 `verify`、`binaries`、`container` 三个任务全部成功。
+
+[v0.1.0 Release](https://github.com/tffinder/snmp-model-simulator/releases/tag/v0.1.0) 已提供六个平台二进制归档、`SHA256SUMS`、两种 Linux 架构的 Docker 离线镜像包及 `DOCKER_SHA256SUMS`，共十个附件。
+
+GitHub Linux runner 实际启动发布的 amd64 容器，通过 Net-SNMP 客户端完成七台设备的 system walk、v1 walk、v2c bulk walk、Counter64、Linux 和 Windows HOST-RESOURCES 采集。采集记录保存在该次运行的 `docker-snmp-validation` artifact。arm64 完成镜像构建、拉取、架构检查及离线包导出；未声称实际运行 arm64 容器。
+
+本机另检查两个 Linux 归档中的 ELF：均为 ELF64 little-endian，amd64 的 `e_machine=62`，arm64 的 `e_machine=183`，均无 `PT_DYNAMIC` / `PT_INTERP` 程序头，与静态构建一致。本机归档生成早于最终发布，最终交付文件以 Release 附件及其校验和为准。
+
+通过未登录 GHCR 的 HTTP 客户端请求匿名 pull token 后，读取 `ghcr.io/tffinder/snmp-model-simulator:v0.1.0` manifest 成功，确认公开可读。发布 manifest 包含：
+
+| 平台 | 镜像 digest |
+| --- | --- |
+| linux/amd64 | `sha256:647ad80a8681c9e3917115d9da5f71602d4393c1550d2eec3aa0618343ee19f9` |
+| linux/arm64 | `sha256:611cf40718e155ac1721901e14a75326d3600b067c623d05bbaa8780f14984d4` |

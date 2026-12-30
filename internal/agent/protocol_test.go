@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"fmt"
+	"math"
 	"net"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -344,4 +347,73 @@ func newUDPClient(t *testing.T, port int, version gosnmp.SnmpVersion, community 
 	}
 	t.Cleanup(func() { _ = client.Conn.Close() })
 	return client
+}
+
+func TestInvalidApplyAndEmptyScenarioPreserveDevice(t *testing.T) {
+	reservation, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := reservation.LocalAddr().(*net.UDPAddr).Port
+	if err := reservation.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Generate(1, port, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Devices[0].Scenario = "cpu-spike"
+	path := filepath.Join(t.TempDir(), "devices.json")
+	if err := config.Save(path, c); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(c, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	client := newUDPClient(t, port, gosnmp.Version2c, c.Devices[0].Community)
+	before := m.Config()
+	beforeDisk, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		mutate func(config.Config) error
+	}{
+		{"NaN CPU", func(c config.Config) error {
+			c.Devices[0].CPUPercent = math.NaN()
+			return m.Apply(c)
+		}},
+		{"function override", func(c config.Config) error {
+			c.Devices[0].Overrides = []config.OIDValue{{OID: ".1.3.6.1.4.1.99999.1.0", Type: "string", Value: func() {}}}
+			return m.Apply(c)
+		}},
+		{"empty scenario", func(c config.Config) error {
+			return m.SetScenario(c.Devices[0].ID, "")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.mutate(m.Config()); err == nil {
+				t.Fatal("invalid mutation unexpectedly succeeded")
+			}
+			if got := m.Config(); !reflect.DeepEqual(got, before) {
+				t.Fatalf("invalid mutation changed runtime configuration: got %#v, want %#v", got, before)
+			}
+			afterDisk, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(afterDisk, beforeDisk) {
+				t.Fatalf("invalid mutation changed saved configuration: error=%v", err)
+			}
+			status := m.Status()
+			if len(status) != 1 || !status[0].Running || status[0].Scenario != "cpu-spike" {
+				t.Fatalf("invalid mutation changed device state: %#v", status)
+			}
+			packet, err := client.Get([]string{".1.3.6.1.2.1.1.1.0"})
+			if err != nil || packet.Error != gosnmp.NoError || len(packet.Variables) != 1 || packet.Variables[0].Type != gosnmp.OctetString {
+				t.Fatalf("original UDP device stopped serving after invalid mutation: packet=%#v error=%v", packet, err)
+			}
+		})
+	}
 }

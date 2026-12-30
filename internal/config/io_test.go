@@ -28,6 +28,14 @@ func TestGeneratePortAndCountBoundaries(t *testing.T) {
 	}
 }
 
+func TestGenerateRejectsPortIntegerOverflow(t *testing.T) {
+	// basePort+count-1 overflows an int for this input. Validation must check
+	// the port bounds before performing arithmetic on untrusted arguments.
+	if _, err := config.Generate(2, math.MaxInt, "127.0.0.1"); err == nil {
+		t.Fatal("Generate accepted a port range whose upper bound overflows int")
+	}
+}
+
 func TestNormalizeInvalidDeviceConfiguration(t *testing.T) {
 	base, err := config.Generate(1, 1161, "127.0.0.1")
 	if err != nil {
